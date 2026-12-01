@@ -60,6 +60,7 @@ pub struct SyncInit {
     waiters: Vec<Waiter>,
     choices: Vec<SyncChoice>,
     cold_start: Option<Arc<ColdStart>>,
+    drain_save: Arc<parking_lot::Mutex<()>>,
 }
 
 impl SyncInit {
@@ -138,7 +139,18 @@ fn take_choices(coordinator: &AppCoordinator) -> Vec<SyncChoice> {
     std::mem::take(&mut coordinator.bridge.lock().sync_init.choices)
 }
 
+fn restore_choices(coordinator: &AppCoordinator, mut unsaved: Vec<SyncChoice>) {
+    if unsaved.is_empty() {
+        return;
+    }
+    let mut bridge = coordinator.bridge.lock();
+    unsaved.append(&mut bridge.sync_init.choices);
+    bridge.sync_init.choices = unsaved;
+}
+
 fn save_choices(coordinator: &AppCoordinator, choices: Vec<SyncChoice>) {
+    let drain_save = coordinator.bridge.lock().sync_init.drain_save.clone();
+    let _serial = drain_save.lock();
     let _ = save_choices_then(coordinator, choices, false);
 }
 
@@ -493,10 +505,13 @@ pub fn shutdown_by(
     deadline: std::time::Instant,
 ) -> ardia_state::settled::Settled {
     use ardia_state::settled::Settled;
-    let cold_start = {
+    let (cold_start, drain_save) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.closed = true;
-        bridge.sync_init.cold_start.clone()
+        (
+            bridge.sync_init.cold_start.clone(),
+            bridge.sync_init.drain_save.clone(),
+        )
     };
     if let Some(engine) = running(coordinator) {
         engine.host().stop_waiting_for_main();
@@ -507,15 +522,23 @@ pub fn shutdown_by(
         false,
     )
     .finished;
-    let held = take_choices(coordinator);
-    let (mut choices_saved, remaining) = save_choices_then(coordinator, held, true);
+    let mut choices_saved = {
+        let _serial = drain_save.lock();
+        let held = take_choices(coordinator);
+        let (ok, remaining) = save_choices_then(coordinator, held, true);
+        restore_choices(coordinator, remaining);
+        ok
+    };
     let cold_start_settled = if built_in_time {
         Settled::DONE
     } else {
         let late = cold_start_finished_by(cold_start.as_deref(), deadline, true);
         if late.finished {
-            let (closed_ok, _) = save_choices_then(coordinator, remaining, true);
-            choices_saved &= closed_ok;
+            let _serial = drain_save.lock();
+            let pending = take_choices(coordinator);
+            let (closed_ok, still_unsaved) = save_choices_then(coordinator, pending, true);
+            restore_choices(coordinator, still_unsaved);
+            choices_saved = closed_ok;
         }
         late
     };
