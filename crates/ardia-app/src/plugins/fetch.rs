@@ -564,7 +564,7 @@ pub fn loopback_allowed(isolated: bool, allowed: &[String]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -767,7 +767,7 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(10);
 
-    fn hostile_corpus() -> Vec<String> {
+    pub(crate) fn hostile_corpus() -> Vec<String> {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/security/hostile-inputs.mjs");
         let program = "const { pathToFileURL } = await import('node:url'); \

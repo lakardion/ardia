@@ -2170,6 +2170,17 @@
    "count": 4
   },
   {
+   "id": "rust-external-url:ardia-tab-link",
+   "source": "other-app",
+   "guard": "`ardia://tab/<id>` from another app: `app_url_route` admits only a 1-128 char id of ASCII letters, digits and `-_.:`; the link only activates an open tab and focuses its window through `show_linked_tab`; it never opens, navigates, changes or closes a tab, and skips the open hook and Air Traffic Control",
+   "checks": [
+    "crates/ardia-state/src/omnibox/url.rs#fn is_tab_link_id",
+    "crates/ardia-app/src/coordinator.rs#fn show_linked_tab",
+    "crates/ardia-app/src/links.rs#hostile_tab_links_change_nothing"
+   ],
+   "detected": false
+  },
+  {
    "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
    "source": "other-app",
    "guard": "Drops on the new tab page: dropped_file_entries keeps existing absolute files as file:// URLs and reads .webloc and .url link files, dropped_entries keeps http(s) links through web_url, at most MAX_DROPPED_TABS, and dropped_inputs passes only local file URLs and trimmed text to the address bar's resolver",

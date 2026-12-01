@@ -1,7 +1,7 @@
 use ardia_state::air_traffic::{LinkSource, OpenAs};
 use ardia_state::omnibox::url::{AppRoute, app_url_route, to_app_url};
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, GroupId, ProfileId, WindowId};
+use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use ardia_ui::settings::rows::Pane;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,10 +250,11 @@ const SETTINGS_PANE_ALIASES: [(&str, Pane); 15] = [
     ("calendar", Pane::Automations),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppLinkAction {
     NewTab,
     Settings(Option<Pane>),
+    Tab(TabId),
 }
 
 fn has_unsafe_character(url: &str) -> bool {
@@ -300,6 +301,7 @@ pub fn app_link_action(url: &str) -> Option<AppLinkAction> {
         AppRoute::Settings(Some(section)) => {
             settings_pane(&section).map(|pane| AppLinkAction::Settings(Some(pane)))
         }
+        AppRoute::Tab(id) => Some(AppLinkAction::Tab(TabId::new(id))),
         AppRoute::Page(_) | AppRoute::Engine(_) => None,
     }
 }
@@ -312,7 +314,7 @@ fn admit_app_url(given: &str) -> Option<String> {
         return None;
     }
     let admitted = match app_url_route(&url)? {
-        AppRoute::Page(_) | AppRoute::NewTab => true,
+        AppRoute::Page(_) | AppRoute::NewTab | AppRoute::Tab(_) => true,
         AppRoute::Settings(_) => app_link_action(&url).is_some(),
         AppRoute::Engine(_) => ENGINE_PAGES_OPENED_FROM_APPS.contains(&host),
     };
@@ -589,10 +591,10 @@ mod tests {
     mod incoming {
         use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
-        use ardia_state::BrowserStore;
         use ardia_state::actions::Action;
         use ardia_state::settings::SettingsPatch;
         use ardia_state::windows::WindowKind;
+        use ardia_state::{BrowserStore, TabId, WindowId};
         use ardia_ui::settings::rows::Pane;
         use std::sync::Arc;
 
@@ -647,6 +649,68 @@ mod tests {
                 .values()
                 .filter(|w| w.kind == WindowKind::LittleArdia)
                 .count()
+        }
+
+        fn tab_count(app: &AppCoordinator) -> usize {
+            app.store().snapshot().tabs.len()
+        }
+
+        fn focused_windows(app: &AppCoordinator) -> Vec<WindowId> {
+            app.take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::FocusWindow { window } => Some(window),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn background_tab_behind_a_second_window(app: &AppCoordinator) -> (WindowId, TabId) {
+            let first_window = app.store().snapshot().window_order[0].clone();
+            let background_tab = app
+                .store()
+                .snapshot()
+                .window(first_window.as_str())
+                .and_then(|w| w.active_tab().cloned())
+                .unwrap();
+            app.dispatch_action(Action::NewTab {
+                window: first_window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://front.test/".to_owned()),
+                    ..ardia_state::NewTab::default()
+                },
+            })
+            .unwrap();
+            app.dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://second.test/".to_owned()),
+                frame: None,
+            })
+            .unwrap();
+            settle(app);
+            app.take_effects();
+            let state = app.store().snapshot();
+            assert_ne!(state.focus_order.first(), Some(&first_window));
+            assert_ne!(
+                state
+                    .window(first_window.as_str())
+                    .and_then(|w| w.active_tab()),
+                Some(&background_tab)
+            );
+            (first_window, background_tab)
+        }
+
+        fn percent_encoded(text: &str) -> String {
+            text.bytes()
+                .map(|byte| {
+                    if byte.is_ascii_alphanumeric() {
+                        (byte as char).to_string()
+                    } else {
+                        format!("%{byte:02X}")
+                    }
+                })
+                .collect()
         }
 
         fn tabs_in_main_windows() -> SettingsPatch {
@@ -757,6 +821,120 @@ mod tests {
             app.open_url("https://single.test/");
             settle(&app);
             assert_eq!(little_windows(&app), 1);
+        }
+
+        #[test]
+        fn tab_links_from_other_apps_show_the_open_tab() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            let (window, tab) = background_tab_behind_a_second_window(&app);
+            let before = urls(&app);
+            let count = tab_count(&app);
+            let windows = app.store().snapshot().window_order.len();
+            for link in [format!("ardia://tab/{tab}"), format!("chrome://tab/{tab}")] {
+                app.dispatch_action(Action::FocusWindow {
+                    window: app.store().snapshot().window_order[1].clone(),
+                })
+                .unwrap();
+                app.dispatch_action(Action::ActivateTab {
+                    tab: app
+                        .store()
+                        .snapshot()
+                        .window(window.as_str())
+                        .unwrap()
+                        .tab_ids[1]
+                        .clone(),
+                })
+                .unwrap();
+                app.take_effects();
+                app.queue_urls([link.clone()]);
+                settle(&app);
+                let state = app.store().snapshot();
+                assert_eq!(
+                    state.window(window.as_str()).and_then(|w| w.active_tab()),
+                    Some(&tab),
+                    "{link}"
+                );
+                assert_eq!(state.focus_order.first(), Some(&window), "{link}");
+                let effects = app.take_effects();
+                assert!(
+                    effects.contains(&ShellEffect::FocusWindow {
+                        window: window.clone()
+                    }),
+                    "{link}: {effects:?}"
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, ShellEffect::OpenSettings(_))),
+                    "{link}"
+                );
+                assert_eq!(urls(&app), before, "{link}");
+                assert_eq!(tab_count(&app), count, "{link}");
+                assert_eq!(state.window_order.len(), windows, "{link}");
+            }
+        }
+
+        #[test]
+        fn tab_links_to_a_missing_tab_only_notice() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            background_tab_behind_a_second_window(&app);
+            let session = app.store().snapshot().session_json();
+            let before = urls(&app);
+            let count = tab_count(&app);
+            app.open_url("ardia://tab/tab-gone-9");
+            settle(&app);
+            let state = app.store().snapshot();
+            assert_eq!(urls(&app), before);
+            assert_eq!(tab_count(&app), count);
+            assert_eq!(state.session_json(), session);
+            assert!(focused_windows(&app).is_empty());
+            let front = state.focus_order.first().unwrap();
+            let messages: Vec<&str> = state
+                .window(front.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .iter()
+                .map(|t| t.message.as_str())
+                .collect();
+            assert_eq!(messages, [crate::scripting::NO_TAB]);
+        }
+
+        #[test]
+        fn hostile_tab_links_change_nothing() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            let (window, tab) = background_tab_behind_a_second_window(&app);
+            let session = app.store().snapshot().session_json();
+            let before = urls(&app);
+            let count = tab_count(&app);
+            let mut links = vec![format!("ardia://tab/{}", "a".repeat(129))];
+            for value in crate::plugins::fetch::tests::hostile_corpus() {
+                links.push(format!("ardia://tab/{value}"));
+                links.push(format!("ardia://tab/{}", percent_encoded(&value)));
+            }
+            for link in links {
+                app.open_url(&link);
+                settle(&app);
+                assert_eq!(
+                    app.store().snapshot().session_json(),
+                    session,
+                    "{link:?} changed the session"
+                );
+                assert!(focused_windows(&app).is_empty(), "{link:?} moved focus");
+            }
+            assert_eq!(urls(&app), before);
+            app.open_url(&format!("ardia://tab/{tab}"));
+            settle(&app);
+            let state = app.store().snapshot();
+            assert_eq!(
+                state.window(window.as_str()).and_then(|w| w.active_tab()),
+                Some(&tab)
+            );
+            assert_eq!(urls(&app), before);
+            assert_eq!(tab_count(&app), count);
         }
     }
 }

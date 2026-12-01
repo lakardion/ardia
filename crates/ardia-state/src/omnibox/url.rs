@@ -522,7 +522,21 @@ pub enum AppRoute {
     Page(&'static str),
     Settings(Option<String>),
     NewTab,
+    Tab(String),
     Engine(String),
+}
+
+fn first_path_segment(path: &str) -> Option<&str> {
+    path[..path.find(['?', '#']).unwrap_or(path.len())]
+        .split('/')
+        .find(|s| !s.is_empty())
+}
+
+fn is_tab_link_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 128
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
 pub fn app_url_route(url: &str) -> Option<AppRoute> {
@@ -536,13 +550,12 @@ pub fn app_url_route(url: &str) -> Option<AppRoute> {
     }
     match host.as_str() {
         "newtab" => Some(AppRoute::NewTab),
-        "settings" => {
-            let path = &rest[host_end..];
-            let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
-            Some(AppRoute::Settings(
-                path.split('/').find(|s| !s.is_empty()).map(str::to_owned),
-            ))
-        }
+        "settings" => Some(AppRoute::Settings(
+            first_path_segment(&rest[host_end..]).map(str::to_owned),
+        )),
+        "tab" => first_path_segment(&rest[host_end..])
+            .filter(|id| is_tab_link_id(id))
+            .map(|id| AppRoute::Tab(id.to_owned())),
         _ => Some(AppRoute::Engine(to_engine_url(url))),
     }
 }
@@ -1099,6 +1112,25 @@ mod tests {
             Some(AppRoute::Engine("chrome://gpu".into()))
         );
         assert_eq!(app_url_route("https://x.com"), None);
+        assert_eq!(
+            app_url_route("ardia://tab/tab-x-3"),
+            Some(AppRoute::Tab("tab-x-3".into()))
+        );
+        assert_eq!(
+            app_url_route("ardia://TAB/Tab-A?x#y"),
+            Some(AppRoute::Tab("Tab-A".into()))
+        );
+        let too_long = format!("ardia://tab/{}", "a".repeat(129));
+        for refused in [
+            "ardia://tab",
+            "ardia://tab/",
+            "ardia://tab/a%20b",
+            "ardia://tab/a b",
+            "ardia://tab/../x",
+            too_long.as_str(),
+        ] {
+            assert_eq!(app_url_route(refused), None, "{refused}");
+        }
         assert_eq!(
             app_url_origin("chrome://settings/x"),
             Some("ardia://settings".into())

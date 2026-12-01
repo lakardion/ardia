@@ -656,7 +656,12 @@ fn perform(coordinator: &AppCoordinator, request: ScriptRequest) -> ScriptResult
     }
 }
 
-fn focus_tab(coordinator: &AppCoordinator, state: &BrowserState, tab: TabId, window: WindowId) {
+pub(crate) fn focus_tab(
+    coordinator: &AppCoordinator,
+    state: &BrowserState,
+    tab: TabId,
+    window: WindowId,
+) {
     coordinator.dispatch_quietly(Action::ActivateTab { tab });
     if state.focus_order.first() != Some(&window) {
         coordinator.dispatch_quietly(Action::FocusWindow {
