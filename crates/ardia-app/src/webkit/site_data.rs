@@ -130,6 +130,24 @@ pub fn cookie_fingerprint(cookie: &PageCookie) -> String {
     format!("{}|{expiry}", fingerprint_of(&cookie.value))
 }
 
+fn merge_site_cookies(
+    source: &[PageCookie],
+    dest: &[PageCookie],
+    base: &Base,
+    now_seconds: f64,
+    source_wins: bool,
+    source_drops_count: bool,
+) -> Merged<PageCookie> {
+    merge_into(
+        &cookie_map(source, now_seconds),
+        &cookie_map(dest, now_seconds),
+        base,
+        cookie_fingerprint,
+        source_wins,
+        source_drops_count,
+    )
+}
+
 pub fn storage_fingerprint(value: &str) -> String {
     fingerprint_of(value)
 }
@@ -1980,11 +1998,11 @@ impl AppCoordinator {
                     &chromium.storage,
                 )
             };
-        let cookies = merge_into(
-            &cookie_map(source_cookies, now_seconds),
-            &cookie_map(dest_cookies, now_seconds),
+        let cookies = merge_site_cookies(
+            source_cookies,
+            dest_cookies,
             &cookie_base,
-            cookie_fingerprint,
+            now_seconds,
             wins,
             drops,
         );
@@ -3369,6 +3387,44 @@ mod tests {
         let conflict = merge_into(&mine, &theirs, &base, cookie_fingerprint, false, true);
         assert_eq!(conflict.conflicts, 1);
         assert!(conflict.put.is_empty());
+    }
+
+    #[test]
+    fn a_more_recent_visit_cannot_roll_back_a_cookie_both_engines_rotated() {
+        let original = cookie("__Secure-3PSIDTS", "shared");
+        let chromium = cookie("__Secure-3PSIDTS", "fresh-in-chromium");
+        let webkit = cookie("__Secure-3PSIDTS", "older-in-webkit");
+        let key = cookie_key(&original);
+        let base = Base::from([(key, cookie_fingerprint(&original))]);
+        let cases = [&base, &Base::new()];
+        for base in cases {
+            for (source, dest) in [(&webkit, &chromium), (&chromium, &webkit)] {
+                let merged = merge_site_cookies(
+                    std::slice::from_ref(source),
+                    std::slice::from_ref(dest),
+                    base,
+                    1.0,
+                    true,
+                    false,
+                );
+                assert!(merged.put.is_empty());
+                assert!(merged.drop.is_empty());
+                assert_eq!(merged.base, *base);
+                assert_eq!(merged.conflicts, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cookie_only_one_engine_rotated_still_carries() {
+        let original = cookie("LOGIN_INFO", "shared");
+        let refreshed = cookie("LOGIN_INFO", "refreshed");
+        let key = cookie_key(&original);
+        let base = Base::from([(key.clone(), cookie_fingerprint(&original))]);
+        let merged = merge_site_cookies(&[refreshed.clone()], &[original], &base, 1.0, false, false);
+        assert_eq!(merged.put, vec![(key.clone(), refreshed.clone())]);
+        assert_eq!(merged.base[&key], cookie_fingerprint(&refreshed));
+        assert_eq!(merged.conflicts, 0);
     }
 
     #[test]
