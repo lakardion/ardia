@@ -15,7 +15,7 @@ use ardia_engine::{
 use ardia_state::actions::{Action, ActionError, Outcome, PageUpdate};
 use ardia_state::model::PageKind;
 use ardia_state::tabs::FindState;
-use ardia_state::windows::WindowKind;
+use ardia_state::windows::{ToastKind, WindowKind};
 use ardia_state::{BrowserStore, Interest, ProfileId, TabId, Topics, Update, WindowId};
 use ardia_theme::IconTheme;
 use ardia_ui::host_data::{
@@ -1545,6 +1545,14 @@ impl AppCoordinator {
             return self.settle_link(batch, None);
         };
         let source = crate::link_sources::take(&url);
+        if let Some(AppLinkAction::Tab(tab)) = app_link_action(&url) {
+            return self.settle_link(
+                batch,
+                Some(Box::new(move |me: &AppCoordinator| {
+                    me.show_linked_tab(&tab)
+                })),
+            );
+        }
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::link_sources::note(dir, &source);
         }
@@ -1583,6 +1591,21 @@ impl AppCoordinator {
             }
             me.route_external_link(url, source, batch, return_to);
         });
+    }
+
+    fn show_linked_tab(&self, tab: &TabId) {
+        let state = self.store.snapshot();
+        match crate::scripting::tab_window(&state, tab.as_str()) {
+            Some(window) => {
+                ardia_telemetry::counts::count("incoming_links_tab_shown");
+                crate::scripting::focus_tab(self, &state, tab.clone(), window);
+            }
+            None => {
+                ardia_telemetry::counts::count("incoming_links_tab_missing");
+                log::info!("a link from another app named a tab that is not open");
+                self.notify(ToastKind::Info, crate::scripting::NO_TAB.to_owned());
+            }
+        }
     }
 
     fn route_external_link(

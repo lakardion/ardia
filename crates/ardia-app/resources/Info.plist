@@ -64,6 +64,14 @@
 				<string>file</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Ardia link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ardia</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>@BUILD@</string>
