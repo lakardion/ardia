@@ -429,14 +429,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     ) -> EngineResult<Option<EngineTabId>> {
         self.on_owner()?;
         self.require_ops()?;
-        let (tab, payload, native) = {
+        let (tab, key, payload, native) = {
             let mut state = self.shared.state.lock();
             let native = state.window(window)?.native;
             state.profile(profile)?;
             let mut payload = state.wire(payload, COMMAND_IDS)?;
             let (tab, key) = state.open(window, profile, foreground);
             payload["key"] = json!(key);
-            (tab, payload, native)
+            (tab, key, payload, native)
         };
         let answer = self.sync("window.op", payload, native);
         let opened = match &answer {
@@ -466,7 +466,11 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         match self.shared.settle(tab, answer) {
             Settled::Inserted { .. } => Ok(Some(tab)),
-            Settled::Release | Settled::Gone => Ok(None),
+            Settled::Release | Settled::Failed => {
+                release(&*self.transport, &key, native, None, false);
+                Ok(None)
+            }
+            Settled::Gone => Ok(None),
         }
     }
 
